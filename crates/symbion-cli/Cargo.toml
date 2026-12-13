@@ -1,0 +1,19 @@
+[package]
+name = "symbion-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "symbion"
+path = "src/main.rs"
+
+[dependencies]
+symbion-core = { path = "../symbion-core" }
+symbion-coordinator = { path = "../symbion-coordinator" }
+symbion-agent = { path = "../symbion-agent" }
+tokio = { workspace = true }
+tonic = { workspace = true }
+clap = { workspace = true }
+anyhow = { workspace = true }
+tracing-subscriber = { workspace = true }

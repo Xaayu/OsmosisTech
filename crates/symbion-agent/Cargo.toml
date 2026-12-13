@@ -1,0 +1,13 @@
+[package]
+name = "symbion-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+symbion-core = { path = "../symbion-core" }
+tokio = { workspace = true }
+tonic = { workspace = true }
+sysinfo = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }

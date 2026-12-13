@@ -1,0 +1,145 @@
+syntax = "proto3";
+package symbion.v1;
+
+service Symbion {
+  // An agent joins the cluster using a join token.
+  rpc Register(RegisterRequest) returns (RegisterResponse);
+  // Agents report resource usage periodically.
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+  // The CLI asks for the list of known nodes.
+  rpc ListNodes(ListNodesRequest) returns (ListNodesResponse);
+
+  // ---- M2: jobs ----
+  // CLI submits a job.
+  rpc SubmitJob(SubmitJobRequest) returns (SubmitJobResponse);
+  // CLI checks a job's state / output.
+  rpc GetJob(GetJobRequest) returns (JobInfo);
+  // Agent asks for work (outbound polling: workers need no open ports).
+  rpc PollJob(PollJobRequest) returns (PollJobResponse);
+  // Agent reports the outcome of a job.
+  rpc ReportResult(ReportResultRequest) returns (ReportResultResponse);
+
+  // ---- M3 ----
+  rpc CancelJob(CancelJobRequest) returns (CancelJobResponse);
+  rpc ListJobs(ListJobsRequest) returns (ListJobsResponse);
+}
+
+message RegisterRequest {
+  string join_token = 1;
+  string hostname = 2;
+  uint32 cpu_cores = 3;
+  uint64 total_memory_bytes = 4;
+  string os = 5;
+}
+message RegisterResponse {
+  string node_id = 1;
+  uint32 heartbeat_interval_secs = 2;
+}
+
+message HeartbeatRequest {
+  string node_id = 1;
+  float cpu_usage_percent = 2;       // 0..100, across all cores
+  uint64 available_memory_bytes = 3;
+  double load_avg_1m = 4;
+}
+message HeartbeatResponse {
+  // Running jobs the agent should kill (cancelled by a user).
+  repeated string cancel_job_ids = 1;
+}
+
+message ListNodesRequest {}
+message ListNodesResponse { repeated NodeInfo nodes = 1; }
+
+enum NodeStatus {
+  NODE_STATUS_UNSPECIFIED = 0;
+  NODE_STATUS_ALIVE = 1;
+  NODE_STATUS_DEAD = 2;
+}
+
+message NodeInfo {
+  string node_id = 1;
+  string hostname = 2;
+  string os = 3;
+  uint32 cpu_cores = 4;
+  uint64 total_memory_bytes = 5;
+  float cpu_usage_percent = 6;
+  uint64 available_memory_bytes = 7;
+  double load_avg_1m = 8;
+  NodeStatus status = 9;
+  uint64 secs_since_last_seen = 10;
+  uint32 jobs_running = 11;
+  uint32 jobs_queued = 12;   // assigned to this node, waiting for a free slot
+}
+
+// ---------------- M2: jobs ----------------
+
+enum JobState {
+  JOB_STATE_UNSPECIFIED = 0;
+  JOB_STATE_QUEUED = 1;
+  JOB_STATE_RUNNING = 2;
+  JOB_STATE_SUCCEEDED = 3;
+  JOB_STATE_FAILED = 4;
+  JOB_STATE_TIMED_OUT = 5;
+  JOB_STATE_ASSIGNED = 6;    // chosen a node, waiting for it to pick the job up
+  JOB_STATE_LOST = 7;        // the node died while running it
+  JOB_STATE_CANCELLED = 8;
+}
+
+message SubmitJobRequest {
+  string token = 1;
+  repeated string argv = 2;        // argv[0] is the program; NOT a shell string
+  uint32 timeout_secs = 3;         // 0 = default (60s)
+  map<string, string> env = 4;
+  bool retry = 5;                  // re-run once on another node if the node dies
+}
+message SubmitJobResponse { string job_id = 1; }
+
+message GetJobRequest {
+  string token = 1;
+  string job_id = 2;
+}
+message JobInfo {
+  string job_id = 1;
+  JobState state = 2;
+  string node_id = 3;
+  int32 exit_code = 4;
+  string stdout = 5;
+  string stderr = 6;
+  string error = 7;                // spawn failure, timeout note, etc.
+  repeated string argv = 8;
+  uint64 runtime_ms = 9;
+  uint32 attempts = 10;
+}
+
+message PollJobRequest {
+  string token = 1;
+  string node_id = 2;
+}
+message PollJobResponse {
+  bool has_job = 1;
+  string job_id = 2;
+  repeated string argv = 3;
+  uint32 timeout_secs = 4;
+  map<string, string> env = 5;
+}
+
+message ReportResultRequest {
+  string token = 1;
+  string node_id = 2;
+  string job_id = 3;
+  JobState state = 4;
+  int32 exit_code = 5;
+  string stdout = 6;
+  string stderr = 7;
+  string error = 8;
+}
+message ReportResultResponse {}
+
+message CancelJobRequest {
+  string token = 1;
+  string job_id = 2;
+}
+message CancelJobResponse { JobState state = 1; }
+
+message ListJobsRequest { string token = 1; }
+message ListJobsResponse { repeated JobInfo jobs = 1; }   // stdout/stderr omitted
