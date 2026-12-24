@@ -1,31 +1,44 @@
 syntax = "proto3";
 package symbion.v1;
 
+// Authentication model (M4)
+//   admin token  : used by the CLI (submit/list/cancel/revoke/create-join-token)
+//   join token   : short-lived, exchanged by a new worker for a node secret
+//   node secret  : long random secret a worker keeps; used for heartbeat/poll/report
+// Everything travels inside TLS.
+
 service Symbion {
-  // An agent joins the cluster using a join token.
+  // ---- workers ----
   rpc Register(RegisterRequest) returns (RegisterResponse);
-  // Agents report resource usage periodically.
   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
-  // The CLI asks for the list of known nodes.
-  rpc ListNodes(ListNodesRequest) returns (ListNodesResponse);
-
-  // ---- M2: jobs ----
-  // CLI submits a job.
-  rpc SubmitJob(SubmitJobRequest) returns (SubmitJobResponse);
-  // CLI checks a job's state / output.
-  rpc GetJob(GetJobRequest) returns (JobInfo);
-  // Agent asks for work (outbound polling: workers need no open ports).
   rpc PollJob(PollJobRequest) returns (PollJobResponse);
-  // Agent reports the outcome of a job.
   rpc ReportResult(ReportResultRequest) returns (ReportResultResponse);
+  // Live output while a job runs (offset-based, so it is safe to repeat).
+  rpc AppendLog(AppendLogRequest) returns (AppendLogResponse);
 
-  // ---- M3 ----
-  rpc CancelJob(CancelJobRequest) returns (CancelJobResponse);
+  // ---- files (admin token, or a worker for the job it is running) ----
+  rpc UploadBlob(stream UploadBlobRequest) returns (UploadBlobResponse);
+  rpc DownloadBlob(DownloadBlobRequest) returns (stream BlobChunk);
+
+  // ---- CLI (admin token) ----
+  rpc ListNodes(ListNodesRequest) returns (ListNodesResponse);
+  rpc SubmitJob(SubmitJobRequest) returns (SubmitJobResponse);
+  rpc GetJob(GetJobRequest) returns (JobInfo);
   rpc ListJobs(ListJobsRequest) returns (ListJobsResponse);
+  rpc CancelJob(CancelJobRequest) returns (CancelJobResponse);
+  rpc CreateJoinToken(CreateJoinTokenRequest) returns (CreateJoinTokenResponse);
+  rpc RevokeNode(RevokeNodeRequest) returns (RevokeNodeResponse);
 }
 
+// ---------------- workers ----------------
+
 message RegisterRequest {
+  // Either a join token (new worker) ...
   string join_token = 1;
+  // ... or the credentials of a known worker that is reconnecting.
+  string node_id = 6;
+  string node_secret = 7;
+
   string hostname = 2;
   uint32 cpu_cores = 3;
   uint64 total_memory_bytes = 4;
@@ -34,6 +47,7 @@ message RegisterRequest {
 message RegisterResponse {
   string node_id = 1;
   uint32 heartbeat_interval_secs = 2;
+  string node_secret = 3;          // only set when a NEW node was created
 }
 
 message HeartbeatRequest {
@@ -41,19 +55,85 @@ message HeartbeatRequest {
   float cpu_usage_percent = 2;       // 0..100, across all cores
   uint64 available_memory_bytes = 3;
   double load_avg_1m = 4;
+  string node_secret = 5;
 }
 message HeartbeatResponse {
   // Running jobs the agent should kill (cancelled by a user).
   repeated string cancel_job_ids = 1;
 }
 
-message ListNodesRequest {}
-message ListNodesResponse { repeated NodeInfo nodes = 1; }
+message PollJobRequest {
+  string node_id = 1;
+  string node_secret = 2;
+}
+message PollJobResponse {
+  bool has_job = 1;
+  string job_id = 2;
+  repeated string argv = 3;
+  uint32 timeout_secs = 4;
+  map<string, string> env = 5;
+  string input_blob = 6;               // archive of files to unpack into the job folder
+  repeated string output_paths = 7;    // files/folders to send back when the job ends
+}
+
+message ReportResultRequest {
+  string node_id = 1;
+  string node_secret = 2;
+  string job_id = 3;
+  JobState state = 4;
+  int32 exit_code = 5;
+  string stdout = 6;
+  string stderr = 7;
+  string error = 8;
+  string output_blob = 9;              // archive of the requested output files
+}
+message ReportResultResponse {}
+
+message AppendLogRequest {
+  string node_id = 1;
+  string node_secret = 2;
+  string job_id = 3;
+  bool is_stderr = 4;
+  uint64 offset = 5;                   // where this text starts; 0 restarts the log
+  string data = 6;
+}
+message AppendLogResponse { uint64 next_offset = 1; }   // how much the coordinator now has
+
+// ---------------- files ----------------
+
+message BlobAuth {
+  string admin_token = 1;              // CLI
+  string node_id = 2;                  // or a worker...
+  string node_secret = 3;
+}
+message UploadHeader {
+  BlobAuth auth = 1;
+  string job_id = 2;                   // workers: the running job the upload belongs to
+}
+message UploadBlobRequest {
+  oneof part {
+    UploadHeader header = 1;           // first message
+    bytes chunk = 2;                   // then the data
+  }
+}
+message UploadBlobResponse {
+  string blob_id = 1;                  // SHA-256 of the content
+  uint64 size = 2;
+}
+message DownloadBlobRequest {
+  BlobAuth auth = 1;
+  string blob_id = 2;
+  string job_id = 3;                   // workers: the job whose input this is
+}
+message BlobChunk { bytes data = 1; }
+
+// ---------------- nodes ----------------
 
 enum NodeStatus {
   NODE_STATUS_UNSPECIFIED = 0;
   NODE_STATUS_ALIVE = 1;
   NODE_STATUS_DEAD = 2;
+  NODE_STATUS_REVOKED = 3;
 }
 
 message NodeInfo {
@@ -71,7 +151,10 @@ message NodeInfo {
   uint32 jobs_queued = 12;   // assigned to this node, waiting for a free slot
 }
 
-// ---------------- M2: jobs ----------------
+message ListNodesRequest { string token = 1; }
+message ListNodesResponse { repeated NodeInfo nodes = 1; }
+
+// ---------------- jobs ----------------
 
 enum JobState {
   JOB_STATE_UNSPECIFIED = 0;
@@ -91,12 +174,16 @@ message SubmitJobRequest {
   uint32 timeout_secs = 3;         // 0 = default (60s)
   map<string, string> env = 4;
   bool retry = 5;                  // re-run once on another node if the node dies
+  string input_blob = 6;           // files to ship with the job (from UploadBlob)
+  repeated string output_paths = 7;  // relative paths to send back afterwards
 }
 message SubmitJobResponse { string job_id = 1; }
 
 message GetJobRequest {
   string token = 1;
   string job_id = 2;
+  uint64 stdout_offset = 3;        // only return output after these offsets (for following)
+  uint64 stderr_offset = 4;
 }
 message JobInfo {
   string job_id = 1;
@@ -109,31 +196,10 @@ message JobInfo {
   repeated string argv = 8;
   uint64 runtime_ms = 9;
   uint32 attempts = 10;
+  string output_blob = 11;         // non-empty when output files are ready to fetch
+  uint64 stdout_len = 12;          // total length so far (use as the next offset)
+  uint64 stderr_len = 13;
 }
-
-message PollJobRequest {
-  string token = 1;
-  string node_id = 2;
-}
-message PollJobResponse {
-  bool has_job = 1;
-  string job_id = 2;
-  repeated string argv = 3;
-  uint32 timeout_secs = 4;
-  map<string, string> env = 5;
-}
-
-message ReportResultRequest {
-  string token = 1;
-  string node_id = 2;
-  string job_id = 3;
-  JobState state = 4;
-  int32 exit_code = 5;
-  string stdout = 6;
-  string stderr = 7;
-  string error = 8;
-}
-message ReportResultResponse {}
 
 message CancelJobRequest {
   string token = 1;
@@ -143,3 +209,21 @@ message CancelJobResponse { JobState state = 1; }
 
 message ListJobsRequest { string token = 1; }
 message ListJobsResponse { repeated JobInfo jobs = 1; }   // stdout/stderr omitted
+
+// ---------------- admin ----------------
+
+message CreateJoinTokenRequest {
+  string token = 1;
+  uint32 ttl_secs = 2;             // 0 = 1 hour
+  uint32 max_uses = 3;             // 0 = 1 use
+}
+message CreateJoinTokenResponse {
+  string join_token = 1;
+  uint64 expires_unix_secs = 2;
+}
+
+message RevokeNodeRequest {
+  string token = 1;
+  string node_id = 2;
+}
+message RevokeNodeResponse {}

@@ -10,3 +10,8 @@ tokio = { workspace = true }
 tonic = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
+rusqlite = { workspace = true }
+rcgen = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio-stream = { workspace = true }

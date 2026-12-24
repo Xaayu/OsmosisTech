@@ -1,4 +1,10 @@
-//! Shared types: generated gRPC code and common constants.
+//! Shared code: generated gRPC types, security helpers, data-dir paths, TLS client.
+
+pub mod archive;
+pub mod blob;
+pub mod conn;
+pub mod paths;
+pub mod security;
 
 pub mod proto {
     tonic::include_proto!("symbion.v1");
