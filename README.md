@@ -1,186 +1,208 @@
-# Symbion
+OsmosisTech
 
-> Every computer gives. Every computer receives.
+Making distributed computing more accessible.
 
-Symbion lets computers you own share idle CPU time. You start a **coordinator** on
-one machine, **workers** join it, and `symbion run` sends a command (and, if you like,
-a folder of files) to a worker, shows its output live, and brings result files back.
+OsmosisTech is an early-stage, open-source distributed-computing project written in Rust. It explores how multiple trusted computers can coordinate their available resources to execute workloads across a network.
 
-**Status: v0.1 (M5).** Linux first; Windows works for testing. Built for machines you
-own and trust. Read [docs/SECURITY.md](docs/SECURITY.md) before connecting anyone
-else's computer.
+The long-term goal is to make computing resources more accessible to developers and researchers by exploring ways to pool otherwise underutilized hardware, including CPU, RAM, and GPU resources for AI workloads.
 
-> **Jobs are not sandboxed.** A worker runs whatever the coordinator sends, with
-> that user's full rights. Only join machines whose owners agree.
+We're looking for engineers who want to help solve the hard problems behind distributed computing.
 
-## Build
+«OsmosisTech is experimental software. The current prototype distributes command-line jobs across machines; it does not yet combine physical RAM into a shared memory space or support distributed LLM inference.»
 
-Prerequisites: a recent Rust toolchain (rustup), `protoc` (protobuf compiler), and a C
-compiler / MSVC build tools (needed for SQLite and TLS).
+---
 
-```bash
-# Ubuntu
+Why OsmosisTech?
+
+Access to powerful computing hardware remains a barrier for many developers and independent researchers. Cloud infrastructure can help, but it isn't always affordable or necessary for every experiment.
+
+Many people already own computers with resources that sit idle for substantial periods.
+
+OsmosisTech explores whether these resources can be coordinated to make more computing capacity useful and accessible.
+
+The challenge isn't simply connecting computers. It's making distributed execution reliable, efficient, secure, and practical despite network latency, hardware differences, and machine failures.
+
+Current Status
+
+Early-stage research and development — v0.1
+
+The current prototype focuses on the foundation needed for distributed execution.
+
+Implemented
+
+- Coordinator and worker architecture in Rust.
+- gRPC communication using Protocol Buffers.
+- Worker registration and heartbeat monitoring.
+- Command execution on remote workers.
+- Round-robin job scheduling.
+- Job status tracking, cancellation, and optional retry.
+- TLS-based communication and expiring worker join codes.
+- SQLite-backed coordinator state.
+- Transfer of project files to workers and retrieval of output files.
+- Live job logs and multi-machine demonstration scripts.
+
+See the source code and implementation details in this repository.
+
+In development
+
+- Resource-aware scheduling based on worker capabilities.
+- Benchmarking execution across different numbers of machines.
+- A Python SDK and workload adapters.
+- Research into distributing AI inference and memory-intensive workloads.
+
+Long-term research direction
+
+- Better utilization of idle CPU, RAM, and GPU resources.
+- Distributed AI inference and experimentation.
+- Efficient workload partitioning across heterogeneous machines.
+- Improved fault tolerance, security, and decentralized coordination.
+
+These are goals, not claims about current functionality.
+
+Architecture
+
+At a high level, the current prototype works like this:
+
+1. Coordinator: Maintains worker registration, job state, and scheduling.
+2. Workers: Connect to the coordinator, report their availability, and execute assigned jobs.
+3. Scheduler: Selects an available worker using round-robin scheduling.
+4. Execution: Transfers required files when requested, runs the command, and collects output.
+5. Result handling: Tracks job completion and makes output files available to the requester.
+
+The current design uses a coordinator. Decentralized coordination is a possible future research direction.
+
+Getting Started
+
+Prerequisites
+
+- Rust toolchain installed through "rustup".
+- Protocol Buffers compiler ("protoc").
+- A C compiler or the appropriate platform build tools.
+
+On Ubuntu:
+
+sudo apt update
 sudo apt install -y build-essential protobuf-compiler
-cargo build --release          # binary: target/release/symbion
-```
 
-Windows: install `protoc` (e.g. `winget install protobuf`, then open a new terminal),
-then `cargo build --release` -> `target\release\symbion.exe`.
+Clone and build:
 
-## Quick start (one machine, 3 terminals)
+git clone https://github.com/Xaayu/OsmosisTech.git
+cd OsmosisTech
+cargo build --release
 
-Terminal 1, the coordinator. Leave it running:
+The current executable is named "symbion".
 
-```bash
+Run a local test
+
+Start the coordinator in one terminal:
+
 symbion coordinator start
-```
 
-On first start it creates a private CA, a TLS certificate, an admin token and a
-database, then prints a **join code**:
+Use the generated join code to connect a worker in another terminal:
 
-```
-Add a worker (this code is valid for 60 minutes, 10 uses):
-  symbion join <this-machine-ip>:7777 --code SYM1.MIIB...long...
-```
+symbion join 127.0.0.1:7777 --code YOUR_JOIN_CODE
 
-Terminal 2 (and 3...), a worker. Paste that command (use `127.0.0.1` locally):
+Check connected workers:
 
-```bash
-symbion join 127.0.0.1:7777 --code SYM1.MIIB...
-```
-
-Terminal 4, you. On the coordinator machine nothing needs configuring:
-
-```bash
 symbion nodes
+
+Run a command:
+
 symbion run -- hostname
-```
 
-PowerShell users: write `.\target\release\symbion.exe` instead of `symbion`.
-On Windows, `echo` and `dir` are cmd built-ins, so use `cmd /c echo hi`.
+For file transfer and output retrieval, see the examples and full command reference in the repository.
 
-## Ship files, get results back
+Important: These commands illustrate the current CLI. Follow the project's build instructions and security documentation before testing on additional machines.
 
-The worker does not need your script, data or any copy of your project. Ship a folder
-with the job and name what you want back:
+Security
 
-```bash
-symbion run --files examples/hello-project --out results -- python main.py
-symbion fetch job-0001 -o ./got        # unpacks results/answer.txt into ./got
-```
+The current prototype is intended for machines whose owners trust one another.
 
-What happens: the folder is packed (`.git`, `__pycache__`, `venv`, `.venv`, `node_modules`
-and symlinks are left out), uploaded to the coordinator, and downloaded by the worker, which
-unpacks it into a private temporary folder and runs your command **inside it** (so
-`python main.py` and `./run.sh` work). When the job ends, the paths given with `--out`
-are packed and sent back, and the temporary folder is deleted. Output files are returned
-even if the job fails or times out, which helps debugging.
+- Jobs execute with the worker user's permissions.
+- Jobs are not sandboxed.
+- Per-job resource isolation and limits are not yet implemented.
+- The coordinator remains a single point of failure.
+- The system is not hardened for use on the public internet.
 
-- Limits: 50 MB compressed per upload, 200 MB unpacked, 20,000 files.
-- Workers keep downloaded archives for 24 h, so 100 jobs that ship the same folder
-  download it once per worker.
-- The job sees `SYMBION_JOB_ID` and `SYMBION_NODE_ID` in its environment.
-- Python (or whatever you run) and its libraries must still be installed on the worker.
-  Shipping files does not ship an environment.
-- The job's own folder is temporary: anything you want to keep must be under an `--out` path.
+Do not connect untrusted machines or run commands from untrusted coordinators.
 
-## Live output
+Read ""docs/SECURITY.md"" (docs/SECURITY.md) before connecting additional machines.
 
-`symbion run` prints the job's output while it runs (about once a second, one complete
-line at a time). For a job started with `--detach`, use `symbion logs -f JOB`.
+We're Looking for Contributors
 
-## Using several machines
+OsmosisTech is being developed as an open-source project with the goal of making computing resources more accessible.
 
-1. Coordinator machine: run `symbion coordinator start` and allow port **7777** through
-   the firewall (Private networks).
-2. Worker machine: copy `symbion` (one file), then
-   `symbion join <coordinator-ip>:7777 --code <CODE>`. Workers connect *outwards*, so
-   they need no open ports. The code is only needed the first time; the worker saves
-   its identity and a later `symbion join <coordinator-ip>:7777` is enough.
-3. Need another code? `symbion token new --ttl 30m --uses 1`.
-4. Control the cluster from a different machine: copy `ca.pem` and the admin token from
-   the coordinator's data directory, then use `--ca`, `--token` and `--coordinator`
-   (or `SYMBION_CA`, `SYMBION_TOKEN`, `SYMBION_COORDINATOR`).
+We're particularly interested in people who enjoy understanding systems deeply, challenging assumptions, and solving difficult engineering problems.
 
-Several workers on one test PC all work; give each its own `--data-dir`.
+Areas where you can contribute
 
-## Commands
+Distributed systems
 
-| Command | What it does |
-|---|---|
-| `symbion coordinator start [--listen ADDR] [--data-dir DIR]` | Run the hub |
-| `symbion join ADDR [--code CODE] [--data-dir DIR]` | Run a worker |
-| `symbion nodes` | Workers, their resources and queued/running jobs |
-| `symbion run [--files PATH] [--out PATH]... [--timeout S] [--env K=V] [--retry] [--detach] -- CMD ARGS...` | Run a command on a worker, optionally shipping files and returning outputs |
-| `symbion jobs` / `status ID` / `logs ID [-f]` | Inspect jobs; `-f` follows live output |
-| `symbion fetch ID [-o DIR]` | Download the `--out` files of a finished job |
-| `symbion cancel ID` | Cancel a queued or running job |
-| `symbion token new [--ttl 1h] [--uses 1]` | New join code |
-| `symbion revoke NODE_ID` | Cut a worker off immediately |
+- Failure detection and recovery.
+- Scheduling and coordination.
+- Network communication and synchronization.
 
-Notes on `run`: the command is an argument list, not a shell string (use `sh -c '...'` or
-`cmd /c ...` for shell features); the program itself (python, bash, ...) must exist on the
-worker; default timeout 60 s; output capped at 1 MB per stream; each worker runs one job at
-a time.
+Systems programming
 
-## How it behaves
+- Rust, concurrency, process management, and resource accounting.
+- Performance profiling and reliability testing.
 
-- **Scheduling:** strict Round Robin over alive workers. It ignores load and speed on
-  purpose; it is the baseline for later schedulers.
-- **Job states:** `QUEUED -> ASSIGNED -> RUNNING -> SUCCEEDED | FAILED | TIMED_OUT | LOST | CANCELLED`
-- **Dead worker:** no heartbeat for 15 s. Jobs still queued on it are re-assigned. A job that
-  was running becomes `LOST`, or with `--retry` runs once more on another worker (so
-  it must be safe to run twice).
-- **Coordinator restart or crash:** nodes, jobs and unfinished work are restored from
-  SQLite (`symbion.db` in the data directory). Workers reconnect on their own.
-- **Revoked worker:** its credentials stop working at once and it exits with a message.
+ML systems
 
-## Where things are stored
+- GPU memory management.
+- Distributed inference and model partitioning.
+- Communication overhead and workload benchmarking.
 
-| | Windows | Linux |
-|---|---|---|
-| Coordinator | `%LOCALAPPDATA%\symbion\coordinator` | `~/.local/share/symbion/coordinator` |
-| Worker | `%LOCALAPPDATA%\symbion\agent` | `~/.local/share/symbion/agent` |
+Research and testing
 
-Coordinator: `ca.pem`, `server.pem`, `*.key`, `admin-token`, `symbion.db`, `blobs/` (shipped
-and returned files). Worker: `ca.pem`, `node.creds`, `cache/` (downloaded archives). Treat `admin-token`, `*.key` and `node.creds` as secrets.
+- Reproducible experiments.
+- Comparing distributed execution against single-machine baselines.
+- Identifying workloads where distribution helps or hurts.
 
-## Known limits
+You don't need to work on every area. Focused contributions and critical architectural reviews are welcome.
 
-- No sandbox; no resource limits per job.
-- If a worker process is hard-killed (`kill -9`, power loss), its job's process can keep
-  running as an orphan on that machine.
-- Output files come back only when a job ends; there is no per-file progress.
-- Shipped files, results and job history are kept on the coordinator and never deleted
-  automatically (unreferenced uploads are removed after 1 hour).
-- Shipping files does not ship an environment: workers need Python and libraries installed.
-- One coordinator, no failover. Not hardened for the open internet.
+How to get involved
 
-## Demo
+1. Explore the code and current roadmap.
+2. Open an issue to discuss a bug, design question, or experiment.
+3. Explain your proposed approach before starting a large change.
+4. Submit a focused pull request with tests and reproducible results.
 
-`scripts/demo.sh` (Linux) and `scripts/demo.ps1` (Windows) start a throwaway cluster of
-three workers, run jobs, kill a worker, and clean up after themselves.
+Start with the repository's "Issues" (https://github.com/Xaayu/OsmosisTech/issues) and "Pull Requests" (https://github.com/Xaayu/OsmosisTech/pulls).
 
-## Layout
+We're interested in thoughtful technical contributions, not just code volume.
 
-```
-proto/symbion.proto          the API (source of truth)
-crates/symbion-core          generated gRPC code, TLS client, safe archive packing, security helpers
-crates/symbion-coordinator   registry, scheduler, SQLite, certificates, gRPC server
-crates/symbion-agent         worker: heartbeats, polling, running jobs
-crates/symbion-cli           the `symbion` binary
-docs/SECURITY.md             threat model
-scripts/                     demo scripts
-examples/hello-project       a tiny project to try `--files` with
-```
+Roadmap
 
-## Roadmap
+- [x] Coordinator-worker communication.
+- [x] Worker registration and heartbeat monitoring.
+- [x] Remote command execution.
+- [x] Initial job scheduling and lifecycle tracking.
+- [x] Basic file transfer and result retrieval.
+- [ ] Resource-aware scheduling.
+- [ ] Reproducible multi-machine benchmarks.
+- [ ] Python SDK and workload adapters.
+- [ ] Experimental distributed AI workloads.
+- [ ] Further security and fault-tolerance improvements.
 
-- [x] M1: register, heartbeat, `symbion nodes`
-- [x] M2: `symbion run` executes a command on a worker
-- [x] M3: Round Robin, `LOST`, `--retry`, `cancel`, `jobs`
-- [x] M4: TLS, expiring join codes, per-worker secrets, revocation, SQLite persistence
-- [x] M5: ship files with a job, return output files, live logs (`--files`, `--out`, `fetch`, `logs -f`)
-- [ ] M6: worker capabilities and resource-aware placement
-- [ ] M7: sweep adapter + Python SDK (see docs/DESIGN-adapters.md)
-- [ ] benchmark: N jobs on 1, 2, 3 machines, including where overhead wins
+The roadmap will evolve as experiments reveal what works and what doesn't.
+
+Project Principles
+
+- Open source: Make the implementation available for inspection and collaboration.
+- Technical honesty: Clearly distinguish working features from research goals.
+- Accessibility: Explore ways to make computing resources more useful to developers.
+- Measured performance: Use benchmarks instead of assuming that distribution is always faster.
+- Community-driven development: Welcome constructive criticism and meaningful contributions.
+
+License
+
+See the repository's "LICENSE" file for the applicable terms.
+
+Join the Project
+
+Repository: https://github.com/Xaayu/OsmosisTech
+
+If distributed computing, Rust, or AI infrastructure interests you, explore the implementation, question the design, and help us find out what is technically possible.
+
+OsmosisTech — exploring a more accessible future for computing.
